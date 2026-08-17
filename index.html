@@ -1,0 +1,303 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="theme-color" content="#080c16">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Ripple">
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="apple-touch-icon" href="./icon-192.png">
+<title>Ripple V2</title>
+<style>
+:root{--bg:#080c16;--panel:#10182a;--text:#f4f7ff;--muted:#92a0bb;--line:#283654}
+*{box-sizing:border-box}html,body{margin:0;min-height:100%;background:radial-gradient(circle at top,#182544 0,#080c16 48%,#04060b 100%);color:var(--text);font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+body{padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);overscroll-behavior:none}
+.app{max-width:760px;margin:auto;padding:8px}.top{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:flex-start}.brand{font-weight:950;letter-spacing:.13em;font-size:24px}.sub{font-size:10px;color:var(--muted);letter-spacing:.08em}.stats{display:flex;gap:6px;flex-wrap:wrap}.pill{background:rgba(255,255,255,.055);border:1px solid var(--line);border-radius:11px;padding:7px 9px;font-weight:850}.pill span{color:var(--muted);font-weight:650;margin-right:4px}
+.card{position:relative;margin-top:9px;border:1px solid var(--line);border-radius:20px;overflow:hidden;background:#070b13}
+canvas{display:block;width:100%;height:auto;aspect-ratio:8/10;touch-action:none}
+.bottom{padding:9px 12px 13px;background:#0d1423}.message{text-align:center;font-size:13px;color:#dbe4f6;min-height:22px;font-weight:750}.hint{text-align:center;font-size:11px;color:var(--muted);line-height:1.4}.controls{display:flex;justify-content:center;margin-top:9px}.btn{font:inherit;border:1px solid var(--line);background:#223453;color:white;border-radius:12px;padding:9px 14px;font-weight:900}
+.overlay{position:absolute;inset:0;background:rgba(3,5,10,.82);display:grid;place-items:center;z-index:10}.overlay.hidden{display:none}.panel{width:min(86%,340px);background:#11192a;border:1px solid var(--line);border-radius:18px;padding:20px;text-align:center}.panel h2{margin:0 0 8px}.panel p{color:var(--muted)}
+</style>
+</head>
+<body>
+<div class="app">
+<header class="top">
+  <div><div class="brand">RIPPLE</div><div class="sub">CHAIN REACTION PUZZLE • V2 • OFFLINE</div></div>
+  <div class="stats">
+    <div class="pill"><span>SCORE</span><b id="score">0</b></div>
+    <div class="pill"><span>BEST</span><b id="best">0</b></div>
+    <div class="pill"><span>CHAIN</span><b id="chain">0</b></div>
+    <div class="pill"><span>OFFLINE</span><b id="offlineState">Preparing…</b></div>
+  </div>
+</header>
+
+<section class="card">
+  <canvas id="game" width="800" height="1000"></canvas>
+  <div id="over" class="overlay hidden">
+    <div class="panel">
+      <h2>Board Flooded</h2>
+      <p id="final">Score 0</p>
+      <button id="again" class="btn">PLAY AGAIN</button>
+    </div>
+  </div>
+  <div class="bottom">
+    <div id="message" class="message">Tap anywhere to send out a ripple.</div>
+    <div class="hint">The wave pushes nearby orbs outward. Groups of 3+ matching colours burst. Cascades multiply the score.</div>
+    <div class="controls"><button id="restart" class="btn">Restart</button></div>
+  </div>
+</section>
+</div>
+<script>
+(() => {
+'use strict';
+
+const $=id=>document.getElementById(id);
+const canvas=$('game'),ctx=canvas.getContext('2d');
+const COLS=8,ROWS=10,W=800,H=1000,CW=W/COLS,CH=H/ROWS;
+const COLORS=['#55b6ff','#8b70ff','#ff667d','#31ceb1','#ffd05a','#ff9856'];
+
+let board=[],score=0,best=Number(localStorage.getItem('rippleBestV2')||0);
+let turn=0,lastChain=0,ended=false;
+let ripples=[],bursts=[],moving=[],last=performance.now();
+
+function blank(){return Array.from({length:ROWS},()=>Array(COLS).fill(null))}
+function inb(x,y){return x>=0&&x<COLS&&y>=0&&y<ROWS}
+function occupied(){return board.flat().filter(v=>v!==null).length}
+
+function randomEmpty(){
+  const spots=[];
+  for(let y=0;y<ROWS;y++)for(let x=0;x<COLS;x++)if(board[y][x]===null)spots.push([x,y]);
+  return spots.length?spots[Math.floor(Math.random()*spots.length)]:null;
+}
+function seed(n){
+  for(let i=0;i<n;i++){
+    const p=randomEmpty();if(!p)return;
+    board[p[1]][p[0]]=Math.floor(Math.random()*COLORS.length);
+  }
+}
+
+function reset(){
+  board=blank();score=0;turn=0;lastChain=0;ended=false;ripples=[];bursts=[];moving=[];
+  seed(17);
+  $('over').classList.add('hidden');
+  $('message').textContent='Tap anywhere to send out a ripple.';
+  updateHud();
+}
+function updateHud(){
+  $('score').textContent=score.toLocaleString();
+  $('best').textContent=best.toLocaleString();
+  $('chain').textContent=lastChain;
+}
+
+function findGroups(){
+  const seen=new Set(),out=[];
+  for(let y=0;y<ROWS;y++)for(let x=0;x<COLS;x++){
+    const v=board[y][x],key=x+','+y;
+    if(v===null||seen.has(key))continue;
+    const q=[[x,y]],g=[];seen.add(key);
+    while(q.length){
+      const [cx,cy]=q.shift();g.push([cx,cy]);
+      for(const [dx,dy] of [[1,0],[-1,0],[0,1],[0,-1]]){
+        const nx=cx+dx,ny=cy+dy,k=nx+','+ny;
+        if(inb(nx,ny)&&board[ny][nx]===v&&!seen.has(k)){seen.add(k);q.push([nx,ny])}
+      }
+    }
+    if(g.length>=3)out.push(g);
+  }
+  return out;
+}
+
+function resolveGroups(){
+  let chain=0,total=0;
+  while(true){
+    const groups=findGroups();
+    if(!groups.length)break;
+    chain++;
+    const cells=new Set();
+    groups.forEach(g=>g.forEach(([x,y])=>cells.add(x+','+y)));
+    cells.forEach(k=>{
+      const [x,y]=k.split(',').map(Number);
+      const color=board[y][x];
+      bursts.push({x:x*CW+CW/2,y:y*CH+CH/2,color,life:.48});
+      board[y][x]=null;
+    });
+    const gain=cells.size*90*chain;
+    total+=gain;
+  }
+  lastChain=chain;
+  if(total){
+    score+=total;
+    $('message').textContent=(chain>1?`CHAIN ×${chain}! `:'BURST! ')+`+${total.toLocaleString()}`;
+    if(navigator.vibrate)navigator.vibrate(chain>1?[12,30,18]:10);
+  }else{
+    $('message').textContent='Ripple sent.';
+  }
+}
+
+function pushWave(cx,cy){
+  const original=board.map(r=>r.slice());
+  const candidates=[];
+
+  for(let y=0;y<ROWS;y++)for(let x=0;x<COLS;x++){
+    if(original[y][x]===null)continue;
+    const px=x*CW+CW/2,py=y*CH+CH/2;
+    const dx=px-cx,dy=py-cy;
+    const dist=Math.hypot(dx,dy);
+
+    // V2: circular influence instead of crude Manhattan-only movement.
+    if(dist<35 || dist>310)continue;
+
+    let sx=0,sy=0;
+    if(Math.abs(dx)>Math.abs(dy))sx=Math.sign(dx);else sy=Math.sign(dy);
+
+    const nx=x+sx,ny=y+sy;
+    if(inb(nx,ny)&&original[ny][nx]===null){
+      candidates.push({x,y,nx,ny,v:original[y][x],dist});
+    }
+  }
+
+  // Furthest pieces move first so the wave feels like it expands outward.
+  candidates.sort((a,b)=>b.dist-a.dist);
+  const usedFrom=new Set(),usedTo=new Set();
+
+  for(const m of candidates){
+    const from=m.x+','+m.y,to=m.nx+','+m.ny;
+    if(usedFrom.has(from)||usedTo.has(to))continue;
+    if(board[m.y][m.x]===null||board[m.ny][m.nx]!==null)continue;
+
+    moving.push({
+      color:m.v,
+      fromX:m.x*CW+CW/2,fromY:m.y*CH+CH/2,
+      toX:m.nx*CW+CW/2,toY:m.ny*CH+CH/2,
+      life:.20,max:.20
+    });
+    board[m.ny][m.nx]=board[m.y][m.x];
+    board[m.y][m.x]=null;
+    usedFrom.add(from);usedTo.add(to);
+  }
+}
+
+function tap(clientX,clientY){
+  if(ended)return;
+  const r=canvas.getBoundingClientRect();
+  const x=(clientX-r.left)/r.width*W;
+  const y=(clientY-r.top)/r.height*H;
+
+  turn++;
+  ripples.push({x,y,r:0,life:.58,max:.58});
+  pushWave(x,y);
+  resolveGroups();
+
+  // Pressure increases gently, not brutally.
+  const add = turn%6===0 ? 3 : (turn%2===0 ? 2 : 1);
+  seed(add);
+  resolveGroups();
+
+  if(score>best){best=score;localStorage.setItem('rippleBestV2',String(best))}
+  updateHud();
+
+  if(occupied()>=77){
+    ended=true;
+    $('final').textContent=`Score ${score.toLocaleString()} • Best ${best.toLocaleString()}`;
+    $('over').classList.remove('hidden');
+  }
+}
+
+function orb(x,y,color,alpha=1,scale=1){
+  ctx.globalAlpha=alpha;
+  ctx.fillStyle=COLORS[color];
+  ctx.beginPath();ctx.arc(x,y,31*scale,0,Math.PI*2);ctx.fill();
+  ctx.fillStyle='rgba(255,255,255,.22)';
+  ctx.beginPath();ctx.arc(x-10*scale,y-11*scale,8*scale,0,Math.PI*2);ctx.fill();
+  ctx.globalAlpha=1;
+}
+
+function update(dt){
+  ripples.forEach(q=>{q.life-=dt;q.r+=(430*dt)});
+  ripples=ripples.filter(q=>q.life>0);
+  bursts.forEach(b=>b.life-=dt);
+  bursts=bursts.filter(b=>b.life>0);
+  moving.forEach(m=>m.life-=dt);
+  moving=moving.filter(m=>m.life>0);
+}
+
+function draw(){
+  ctx.fillStyle='#07101c';ctx.fillRect(0,0,W,H);
+
+  // subtle board
+  for(let y=0;y<ROWS;y++)for(let x=0;x<COLS;x++){
+    ctx.fillStyle=(x+y)%2?'#111b2d':'#0f1828';
+    ctx.fillRect(x*CW+2,y*CH+2,CW-4,CH-4);
+  }
+
+  // Hide cells currently represented by moving animation.
+  const movingTargets=new Set(moving.map(m=>Math.round(m.toX/CW-.5)+','+Math.round(m.toY/CH-.5)));
+
+  for(let y=0;y<ROWS;y++)for(let x=0;x<COLS;x++){
+    const v=board[y][x];if(v===null)continue;
+    if(movingTargets.has(x+','+y))continue;
+    orb(x*CW+CW/2,y*CH+CH/2,v);
+  }
+
+  for(const m of moving){
+    const t=1-m.life/m.max;
+    const ease=1-Math.pow(1-t,3);
+    orb(m.fromX+(m.toX-m.fromX)*ease,m.fromY+(m.toY-m.fromY)*ease,m.color);
+  }
+
+  for(const q of ripples){
+    const a=Math.max(0,q.life/q.max);
+    ctx.globalAlpha=a*.8;
+    ctx.strokeStyle='#eaf8ff';ctx.lineWidth=6;
+    ctx.beginPath();ctx.arc(q.x,q.y,q.r,0,Math.PI*2);ctx.stroke();
+    ctx.globalAlpha=a*.28;ctx.lineWidth=22;
+    ctx.beginPath();ctx.arc(q.x,q.y,q.r,0,Math.PI*2);ctx.stroke();
+    ctx.globalAlpha=1;
+  }
+
+  for(const b of bursts){
+    const t=1-b.life/.48;
+    for(let i=0;i<8;i++){
+      const a=i*Math.PI/4;
+      const d=18+t*45;
+      ctx.globalAlpha=Math.max(0,b.life/.48);
+      ctx.fillStyle=COLORS[b.color];
+      ctx.beginPath();ctx.arc(b.x+Math.cos(a)*d,b.y+Math.sin(a)*d,7*(1-t*.5),0,Math.PI*2);ctx.fill();
+    }
+    ctx.globalAlpha=1;
+  }
+}
+
+function loop(t){
+  const dt=Math.min(.033,(t-last)/1000||0);last=t;
+  try{update(dt);draw()}catch(e){console.error(e)}
+  requestAnimationFrame(loop);
+}
+
+canvas.addEventListener('pointerdown',e=>{e.preventDefault();tap(e.clientX,e.clientY)});
+$('restart').onclick=reset;$('again').onclick=reset;
+reset();requestAnimationFrame(loop);
+
+// Reliable offline installer.
+async function setupOffline(){
+  const s=$('offlineState');
+  if(!('serviceWorker' in navigator)){s.textContent='Unavailable';return}
+  try{
+    const reg=await navigator.serviceWorker.register('./sw.js?v=2',{scope:'./',updateViaCache:'none'});
+    await reg.update();
+    await navigator.serviceWorker.ready;
+    // Prime the actual launch document into cache.
+    await fetch('./index.html?prime=2',{cache:'reload'});
+    await new Promise(r=>setTimeout(r,600));
+    const hit=await caches.match(new URL('./index.html',location.href).href,{ignoreSearch:true});
+    if(hit){s.textContent='Ready ✓';s.style.color='#31ceb1'}
+    else s.textContent='Open online once';
+  }catch(e){console.error(e);s.textContent='Not ready'}
+}
+window.addEventListener('load',setupOffline);
+})();
+</script>
+</body>
+</html>
